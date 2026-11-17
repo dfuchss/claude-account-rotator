@@ -247,13 +247,18 @@ async function readKeychain($: Host, slot: string): Promise<Stored> {
   return { state: 'present', credential: credentialFrom(stdout.trim()) }
 }
 
+/** The user's home: HOME, or on Windows, where a session started outside a Unix shell has none, USERPROFILE. */
+async function homeDir($: Host): Promise<string | undefined> {
+  return (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+}
+
 /**
  * A file that cannot be read holds no login, as Claude Code counts it: a
  * missing or locked file, and one caught mid-write (Claude Code renames a new
  * one into place, rewriting it in place only where that fails).
  */
 async function readCredentialsFile($: Host, slot: string): Promise<Stored> {
-  const path = credentialsFile(slot, await $.env.get('HOME'))
+  const path = credentialsFile(slot, await homeDir($))
   const text = path === undefined ? undefined : await $.fs.read(path).catch(() => undefined)
   return text === undefined ? { state: 'absent' } : { state: 'present', credential: credentialFrom(text) }
 }
@@ -953,7 +958,7 @@ const signInOne = ($: Host, id: string) =>
 async function addAccount($: Host): Promise<void> {
   const accounts = await loadAccounts($)
   const id = freeId(accounts)
-  const slot = `${(await $.env.get('HOME')) ?? ''}/.claude/accounts/${id}`
+  const slot = `${(await homeDir($)) ?? ''}/.claude/accounts/${id}`
   await $.fs.write(`${slot}/README`, `Claude account ${id}, kept by the account-rotator mod.\n`)
   await saveAccounts($, [...accounts, { id, slot }])
   await saveHealth($, id, { kind: 'login-needed', why: 'not signed in yet' })

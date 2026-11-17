@@ -13,8 +13,8 @@ const FILE1 = `${HOME}/.claude/.credentials.json`
 const FILE2 = `${SLOT2}/.credentials.json`
 
 type World = {
-  /** The machine: macOS has a file of its own a Linux machine lacks */
-  system: 'macOS' | 'Linux'
+  /** The machine: macOS has a file of its own the others lack; a Windows session has USERPROFILE, no HOME */
+  system: 'macOS' | 'Linux' | 'Windows'
   /** keychain item name -> stored JSON */
   keychain: Record<string, string>
   /** credentials file -> stored text, or null where it cannot be read */
@@ -101,11 +101,14 @@ const ran = (exitCode: number, stdout: string): ProcessRunResult => ({
   isStderrTruncated: false,
 })
 
+/** A path as the world keys it: on Windows the host hands the mocks drive-rooted, backslashed paths. */
+const posix = (path: string) => path.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
+
 /** Everything beneath the plugin: keychain or credentials files, `claude auth`, the usage API, the UI sinks. */
 function world(on: On, w: World, store: Record<string, unknown>): MockClock {
   const clock = mock.clock(on, { now: NOW })
   mock.store(on, store)
-  mock.env(on, { USER: 'tester', HOME, ...w.env })
+  mock.env(on, { USER: 'tester', ...(w.system === 'Windows' ? { USERPROFILE: HOME } : { HOME }), ...w.env })
   let slot = w.env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? ''
   on('env.set', (_$, e) => {
     if (w.refuseEnv) return { deny: `env (managed): ${e.name} is not for plugins outside policy to change` }
@@ -205,9 +208,9 @@ function world(on: On, w: World, store: Record<string, unknown>): MockClock {
     return { value: undefined }
   })
   on('fs.write', () => ({ value: undefined }))
-  on('fs.exists', (_$, e) => ({ value: e.path === '/System/Library/CoreServices/SystemVersion.plist' && w.system === 'macOS' }))
+  on('fs.exists', (_$, e) => ({ value: posix(e.path) === '/System/Library/CoreServices/SystemVersion.plist' && w.system === 'macOS' }))
   on('fs.read', (_$, e) => {
-    const text = w.files[e.path]
+    const text = w.files[posix(e.path)]
     if (text === null) return { deny: `EACCES: permission denied, open '${e.path}'` }
     return text === undefined ? { deny: `ENOENT: no such file or directory, open '${e.path}'` } : { value: text }
   })
@@ -359,6 +362,20 @@ test('on Linux each login is read from the credentials file in its folder, the n
   const w = fresh('Linux')
   w.keychain['Claude Code-credentials'] = blob('stale-1')
   w.keychain[await keychainItem(SLOT2)] = blob('stale-2')
+  w.files[FILE1] = blob('tok-1')
+  w.files[FILE2] = blob('tok-2')
+  w.usage['tok-1'] = [92, 40]
+  w.usage['tok-2'] = [10, 30]
+  const clock = world(on, w, TWO_LOGINS)
+  await start($, clock)
+  expect(w.envSets).toEqual([{ name: 'CLAUDE_SECURESTORAGE_CONFIG_DIR', value: SLOT2 }])
+  const footer = await $.ui.mount({ plugin: 'account-rotator', surface: 'terminal', component: 'SessionMode', props: { modes: [] } })
+  expect((await footer.find(GLYPHS))?.text).toBe(' ⣀│⣷│  90% \n ▅│▆│  70% ')
+  await footer.unmount()
+})
+
+test('on Windows, with no HOME, the normal login is read from the credentials file under USERPROFILE', async ($, on) => {
+  const w = fresh('Windows')
   w.files[FILE1] = blob('tok-1')
   w.files[FILE2] = blob('tok-2')
   w.usage['tok-1'] = [92, 40]
